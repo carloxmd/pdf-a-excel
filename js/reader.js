@@ -44,14 +44,75 @@ export async function renderPdfPage(pdf, pageNo, scale) {
   return canvas;
 }
 
+// ---------- PDF con contraseña ----------
+// Las claves que funcionaron se recuerdan solo mientras la página esté abierta (nunca se guardan ni se envían),
+// así no se vuelven a pedir si se cargan varios PDF con la misma clave.
+const clavesUsadas = [];
+
+// Error que se lanza cuando la persona cancela el ingreso de la contraseña.
+export class ClaveCancelada extends Error {
+  constructor(nombre) { super(`"${nombre}" tiene contraseña y no se ingresó`); this.name = 'ClaveCancelada'; }
+}
+
+// Muestra un cuadro para escribir la contraseña. Devuelve la clave o null si se cancela.
+export function pedirClave(nombre, incorrecta) {
+  return new Promise((resolve) => {
+    const dlg = document.createElement('dialog');
+    dlg.className = 'clave-dlg';
+    dlg.innerHTML = `<form method="dialog">
+      <h2>PDF con contraseña</h2>
+      <p><b class="clave-nombre"></b> está protegido. Escribe su contraseña para leerlo.</p>
+      <p class="clave-error" role="alert" ${incorrecta ? '' : 'hidden'}>Contraseña incorrecta. Inténtalo de nuevo.</p>
+      <label>Contraseña <input type="password" name="clave" autocomplete="off" required></label>
+      <label class="check"><input type="checkbox" name="ver"> Mostrar contraseña</label>
+      <p class="clave-nota">La clave se usa solo en tu navegador para abrir el archivo; no se guarda ni se envía.</p>
+      <div class="actions"><button type="button" value="cancel">Omitir este archivo</button><button type="submit" class="primary" value="ok">Abrir</button></div>
+    </form>`;
+    dlg.querySelector('.clave-nombre').textContent = nombre;
+    const input = dlg.querySelector('input[name=clave]');
+    dlg.querySelector('input[name=ver]').addEventListener('change', (e) => { input.type = e.target.checked ? 'text' : 'password'; });
+    dlg.querySelector('button[value=cancel]').addEventListener('click', () => dlg.close('cancel'));
+    dlg.addEventListener('close', () => {
+      const v = dlg.returnValue === 'ok' ? input.value : null;
+      dlg.remove();
+      resolve(v);
+    });
+    document.body.appendChild(dlg);
+    dlg.showModal();
+    input.focus();
+  });
+}
+
+// Abre el PDF; si tiene contraseña, prueba las ya usadas y luego la pide.
+export async function abrirPdf(data, nombre, extra = {}) {
+  const task = pdfjsLib.getDocument({ data, ...extra });
+  let intento = 0, cancelada = false;
+  task.onPassword = async (updatePassword, reason) => {
+    const incorrecta = reason === pdfjsLib.PasswordResponses.INCORRECT_PASSWORD;
+    if (intento < clavesUsadas.length) { updatePassword(clavesUsadas[intento++]); return; }
+    const clave = await pedirClave(nombre, incorrecta && intento > clavesUsadas.length);
+    intento++;
+    if (clave == null) { cancelada = true; task.destroy(); return; }
+    task._claveProbada = clave;
+    updatePassword(clave);
+  };
+  try {
+    const pdf = await task.promise;
+    if (task._claveProbada != null && !clavesUsadas.includes(task._claveProbada)) clavesUsadas.unshift(task._claveProbada);
+    return pdf;
+  } catch (err) {
+    if (cancelada) throw new ClaveCancelada(nombre);
+    throw err;
+  }
+}
+
 // Devuelve { pdf, pages: [{ page, pageW, pageH, items, source }] }
 export async function readPdf(file, o, progress) {
   const data = new Uint8Array(await file.arrayBuffer());
-  const pdf = await pdfjsLib.getDocument({
-    data,
+  const pdf = await abrirPdf(data, file.name, {
     cMapUrl: new URL('../vendor/pdfjs/cmaps/', import.meta.url).href,
     cMapPacked: true,
-  }).promise;
+  });
   const pages = [];
   for (let p = 1; p <= pdf.numPages; p++) {
     progress(`${file.name}: página ${p} de ${pdf.numPages}`, (p - 1) / pdf.numPages);

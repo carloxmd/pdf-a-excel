@@ -1,12 +1,14 @@
 // Modo financiero por línea de comandos: procesa una carpeta (o lista) de PDF y genera
 //   - un .xlsx por empresa
 //   - un .xlsx maestro consolidado
-// Uso: node scripts/fin-cli.mjs <carpeta-o-pdfs...> [--out salida] [--tol 1]
+// Uso: node scripts/fin-cli.mjs <carpeta-o-pdfs...> [--out salida] [--tol 1] [--password clave]
+//   Si un PDF tiene contraseña, se prueba la de --password y, si no sirve, se pide en la terminal.
 // Requiere: npm install   (pdfjs-dist y xlsx-js-style solo se usan aquí)
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
+import readline from 'node:readline';
 import { createRequire } from 'node:module';
 import { createWorker } from 'tesseract.js';
 import * as pdfjs from 'pdfjs-dist/legacy/build/pdf.mjs';
@@ -21,8 +23,9 @@ const args = process.argv.slice(2);
 const opt = (name, def) => { const i = args.indexOf(name); if (i < 0) return def; const v = args[i + 1]; args.splice(i, 2); return v; };
 const outDir = opt('--out', 'salida-financiera');
 const tol = Number(opt('--tol', 1));
+const claveInicial = opt('--password', null);
 const inputs = args;
-if (!inputs.length) { console.error('Uso: node scripts/fin-cli.mjs <carpeta-o-pdfs...> [--out salida] [--tol 1]'); process.exit(1); }
+if (!inputs.length) { console.error('Uso: node scripts/fin-cli.mjs <carpeta-o-pdfs...> [--out salida] [--tol 1] [--password clave]'); process.exit(1); }
 
 const files = inputs.flatMap((p) => (fs.statSync(p).isDirectory()
   ? fs.readdirSync(p).filter((f) => /\.pdf$/i.test(f)).sort().map((f) => path.join(p, f)) : [p]));
@@ -30,10 +33,11 @@ const files = inputs.flatMap((p) => (fs.statSync(p).isDirectory()
 // Renderiza las páginas en gris con pdftoppm (poppler) para verificar qué texto se ve realmente.
 const hayPdftoppm = spawnSync('pdftoppm', ['-v']).error == null;
 const VIS_DPI = 108, VIS_SCALE = VIS_DPI / 72;
-function renderGris(file) {
+const pwArgs = (clave) => (clave ? ['-upw', clave] : []);
+function renderGris(file, clave) {
   if (!hayPdftoppm) return null;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'finvis-'));
-  const r = spawnSync('pdftoppm', ['-r', String(VIS_DPI), '-gray', file, path.join(dir, 'p')]);
+  const r = spawnSync('pdftoppm', ['-r', String(VIS_DPI), '-gray', ...pwArgs(clave), file, path.join(dir, 'p')]);
   if (r.status !== 0) return null;
   const out = new Map();
   for (const f of fs.readdirSync(dir)) {
@@ -51,10 +55,10 @@ function renderGris(file) {
 
 // OCR (Tesseract) para páginas que son imagen y no tienen texto.
 let ocrWorker = null;
-async function ocrPagina(file, pageNo) {
+async function ocrPagina(file, pageNo, clave) {
   if (!hayPdftoppm) return null;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'finocr-'));
-  const r = spawnSync('pdftoppm', ['-r', '250', '-png', '-f', String(pageNo), '-l', String(pageNo), file, path.join(dir, 'p')]);
+  const r = spawnSync('pdftoppm', ['-r', '250', '-png', ...pwArgs(clave), '-f', String(pageNo), '-l', String(pageNo), file, path.join(dir, 'p')]);
   const png = fs.readdirSync(dir).find((f) => f.endsWith('.png'));
   if (r.status !== 0 || !png) return null;
   ocrWorker ??= await createWorker(['spa', 'eng'], 1, { langPath: new URL('../vendor/tessdata', import.meta.url).pathname, gzip: true, cachePath: os.tmpdir() });
@@ -65,10 +69,46 @@ async function ocrPagina(file, pageNo) {
   return { items, pageW: data.imageWidth ?? Math.max(...items.map((i) => i.x + i.w), 1), pageH: data.imageHeight ?? Math.max(...items.map((i) => i.y + i.h), 1) };
 }
 
+// ---------- PDF con contraseña ----------
+// Las claves que funcionan se recuerdan durante la ejecución para no pedirlas otra vez.
+const clavesUsadas = claveInicial ? [claveInicial] : [];
+function preguntarClave(nombre, incorrecta) {
+  if (!process.stdin.isTTY) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: true });
+    const pregunta = `\n  ${incorrecta ? 'Contraseña incorrecta. ' : ''}"${nombre}" tiene contraseña (Enter vacío para omitirlo): `;
+    // Oculta lo que se escribe.
+    rl._writeToOutput = (s) => { if (s.includes(pregunta)) rl.output.write(pregunta); };
+    rl.question(pregunta, (r) => { rl.output.write('\n'); rl.close(); resolve(r || null); });
+  });
+}
+async function abrirPdf(file) {
+  const data = new Uint8Array(fs.readFileSync(file));
+  const task = pdfjs.getDocument({ data, verbosity: 0 });
+  let intento = 0, cancelada = false, clave = null;
+  task.onPassword = async (updatePassword, reason) => {
+    if (intento < clavesUsadas.length) { clave = clavesUsadas[intento++]; updatePassword(clave); return; }
+    const incorrecta = reason === pdfjs.PasswordResponses.INCORRECT_PASSWORD && intento > clavesUsadas.length;
+    clave = await preguntarClave(path.basename(file), incorrecta);
+    intento++;
+    if (clave == null) { cancelada = true; task.destroy(); return; }
+    updatePassword(clave);
+  };
+  try {
+    const pdf = await task.promise;
+    if (clave != null && !clavesUsadas.includes(clave)) clavesUsadas.unshift(clave);
+    return { pdf, clave };
+  } catch (err) {
+    if (cancelada || err?.name === 'PasswordException') return { pdf: null, clave: null };
+    throw err;
+  }
+}
+
 async function leer(file) {
-  const pdf = await pdfjs.getDocument({ data: new Uint8Array(fs.readFileSync(file)), verbosity: 0 }).promise;
+  const { pdf, clave } = await abrirPdf(file);
+  if (!pdf) return null;
   const pages = [];
-  const gris = renderGris(file);
+  const gris = renderGris(file, clave);
   if (!gris) console.warn('  (aviso) sin pdftoppm: no se verificó el texto oculto de ' + path.basename(file));
   for (let p = 1; p <= pdf.numPages; p++) {
     const page = await pdf.getPage(p);
@@ -83,7 +123,7 @@ async function leer(file) {
     const chars = items.reduce((s, i) => s + i.str.length, 0);
     if (chars < 20) {
       process.stdout.write(`\n    página ${p} sin texto: OCR... `);
-      const o = await ocrPagina(file, p);
+      const o = await ocrPagina(file, p, clave);
       if (o && o.items.length) { pages.push({ page: p, pageW: o.pageW, pageH: o.pageH, items: o.items, source: 'ocr', sinTexto: false, ocultos: [], dudosos: [], sinVerificar: false }); continue; }
     }
     pages.push({ page: p, pageW: vp.width, pageH: vp.height, items, source: 'pdf', sinTexto: chars < 20, ocultos, dudosos, sinVerificar: !g });
@@ -93,9 +133,11 @@ async function leer(file) {
 
 const docs = [];
 const sinTexto = [];
+const sinClave = [];
 for (const f of files) {
   process.stdout.write(`Leyendo ${path.basename(f)} ... `);
   const raw = await leer(f);
+  if (!raw) { sinClave.push(path.basename(f)); console.log('omitido: tiene contraseña y no se ingresó (use --password)'); continue; }
   const vacias = raw.pages.filter((p) => p.sinTexto).map((p) => p.page);
   if (vacias.length) sinTexto.push({ pdf: raw.pdf, paginas: vacias });
   const d = parseDocument(raw);
@@ -104,6 +146,8 @@ for (const f of files) {
 }
 const model = buildModel(docs, { tol });
 for (const s of sinTexto) model.incidencias.push({ severidad: 'alta', tipo: 'OCR', pdf: s.pdf, pagina: s.paginas.join(', '), empresa: '', detalle: 'Páginas sin texto (escaneo). La línea de comandos no hace OCR: use la versión web (con OCR) para estas páginas.' });
+
+for (const n of sinClave) model.incidencias.push({ severidad: 'alta', tipo: 'Lectura', pdf: n, pagina: '', empresa: '', detalle: 'El PDF tiene contraseña y no se ingresó; se omitió. Vuelva a ejecutar con --password o escriba la clave cuando se pida.' });
 
 const kit = createKit(XLSX);
 fs.mkdirSync(outDir, { recursive: true });
