@@ -1,4 +1,4 @@
-import { readPdf, readImage, isPdf } from './reader.js';
+import { readPdf, readImage, isPdf, ClaveCancelada } from './reader.js';
 import { parseDocument } from './fin-parse.js';
 import { buildModel } from './fin-cruce.js';
 import { createKit } from './fin-excel.js';
@@ -29,7 +29,10 @@ async function handleFiles(list) {
       st.docs.push(parseDocument({ pdf: f.name, pages: read.pages }));
     } catch (err) {
       console.error(err);
-      st.errores.push({ severidad: 'alta', tipo: 'Lectura', pdf: f.name, pagina: '', empresa: '', detalle: `No se pudo leer el archivo: ${err.message || err}. Si tiene contraseña, quítela primero.` });
+      const detalle = err instanceof ClaveCancelada
+        ? 'El PDF tiene contraseña y no se ingresó; se omitió. Vuelva a cargarlo para escribir la clave.'
+        : `No se pudo leer el archivo: ${err.message || err}.`;
+      st.errores.push({ severidad: 'alta', tipo: 'Lectura', pdf: f.name, pagina: '', empresa: '', detalle });
     }
   }
   setStatus(`Listo: ${st.docs.length} PDF procesado(s).`, 1);

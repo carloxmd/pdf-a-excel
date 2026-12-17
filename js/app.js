@@ -1,6 +1,6 @@
 import { extractTables, mergeAcrossPages, pdfTextToItems } from './extract.js';
 import { parseNumber } from './numbers.js';
-import { readPdf, readImage, renderPdfPage, isPdf } from './reader.js';
+import { readPdf, readImage, renderPdfPage, isPdf, ClaveCancelada } from './reader.js';
 
 const $ = (id) => document.getElementById(id);
 const state = { tables: [], textLines: [], docs: new Map(), current: 0, nextId: 1 };
@@ -52,20 +52,29 @@ async function handleFiles(fileList) {
   $('results').hidden = true; $('empty').hidden = true;
   try {
     let all = [];
+    const omitidos = [];
     for (let i = 0; i < files.length; i++) {
       const f = files[i];
       const prefix = files.length > 1 ? `(${i + 1}/${files.length}) ` : '';
       const progress = (txt, frac) => setStatus(prefix + txt, (i + frac) / files.length);
-      let found = isPdf(f) ? await processPdf(f, o, progress) : await processImage(f, o, progress);
+      let found;
+      try {
+        found = isPdf(f) ? await processPdf(f, o, progress) : await processImage(f, o, progress);
+      } catch (err) {
+        if (!(err instanceof ClaveCancelada)) throw err;
+        omitidos.push(f.name);
+        continue;
+      }
       if (o.merge) found = mergeAcrossPages(found);
       all = all.concat(found);
     }
     state.tables = all.map((t, i) => ({ ...t, id: i, include: true }));
-    setStatus(`Listo: ${state.tables.length} tabla(s) encontrada(s).`, 1);
+    const nota = omitidos.length ? ` Se omitió (sin contraseña): ${omitidos.join(', ')}.` : '';
+    setStatus(`Listo: ${state.tables.length} tabla(s) encontrada(s).${nota}`, 1);
     if (state.tables.length) { renderAll(); $('results').hidden = false; } else { $('empty').hidden = false; }
   } catch (err) {
     console.error(err);
-    setStatus('No pude leer el archivo: ' + (err.message || err) + '. Si es un PDF con contraseña, quítale la clave primero.', 0);
+    setStatus('No pude leer el archivo: ' + (err.message || err) + '.', 0);
   }
 }
 

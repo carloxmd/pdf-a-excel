@@ -23,6 +23,7 @@ Pensado para personas que no son técnicas y trabajan en **laptops de empresa co
 | Tablas que continúan en la página siguiente | Las une en una sola (opcional). |
 | Montos y porcentajes | `S/ 1,234.50`, `(300.00)`, `12%` pasan a números de Excel; los códigos como `00123` se quedan como texto. Se elige el separador decimal. |
 | Rótulo y monto en líneas desfasadas | Los junta en una sola fila. |
+| PDF con contraseña | Pide la clave en un cuadro y sigue con la conversión. La clave se usa solo en el navegador, no se guarda ni se envía; si cargas varios PDF con la misma clave, la pide una sola vez. |
 | Varias tablas en una página | Las separa; si hay un título encima, lo usa como nombre de la hoja. |
 
 ## Modo financiero (PDT 710 y estados financieros)
@@ -43,6 +44,8 @@ Por línea de comandos (Node), para procesar una carpeta completa:
 ```bash
 npm install
 node scripts/fin-cli.mjs ruta/a/los/pdf --out salida
+# con PDF protegidos: --password clave (si falta o no sirve, la pide en la terminal)
+node scripts/fin-cli.mjs ruta/a/los/pdf --out salida --password MiClave
 ```
 
 Límites: lee PDT 710 y estados financieros con la estructura de los ejemplos (rótulo, nota/casilla, importe). Otros formatos se leen de forma genérica y quedan marcados para revisión. El OCR de este modo es menos fiable que el texto digital: usa PDF digitales cuando puedas.
@@ -51,7 +54,7 @@ Límites: lee PDT 710 y estados financieros con la estructura de los ejemplos (r
 
 - Funciona mejor con PDFs generados por computadora que con escaneos. En un escaneo borroso el OCR puede equivocarse (por ejemplo `37,935` → `37.035`): **revisa siempre las cifras** antes de usarlas.
 - Los formularios muy complejos (con casillas y celdas combinadas) salen como tablas aproximadas; el editor sirve para dejarlas como las necesitas.
-- Texto girado y PDF con contraseña no están soportados (quita la clave primero).
+- El texto girado no está soportado.
 - No usa IA generativa, así que no "entiende" el documento: reconstruye tablas por posición.
 
 ## Para laptops con restricciones

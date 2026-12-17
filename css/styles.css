@@ -63,3 +63,15 @@ table#grid { border-collapse: collapse; font-size: .92rem; }
 .hl { position: absolute; border: 2px solid var(--hl-line); background: var(--hl); pointer-events: none; }
 .empty { padding: 24px; text-align: center; color: var(--muted); }
 .foot { padding: 24px 16px; color: var(--muted); font-size: .88rem; }
+
+/* Cuadro para la contraseña de un PDF protegido */
+.clave-dlg { border: 1px solid var(--line); border-radius: 12px; background: var(--card); color: var(--ink); max-width: 440px; width: calc(100% - 32px); padding: 20px; }
+.clave-dlg::backdrop { background: rgba(0, 0, 0, .45); }
+.clave-dlg h2 { margin: 0 0 8px; font-size: 1.2rem; }
+.clave-dlg p { margin: 0 0 10px; }
+.clave-dlg label { display: flex; flex-direction: column; gap: 4px; margin-bottom: 10px; }
+.clave-dlg label.check { flex-direction: row; align-items: center; gap: 8px; font-size: .92rem; }
+.clave-dlg input[type=password], .clave-dlg input[type=text] { font: inherit; color: inherit; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 7px 10px; }
+.clave-dlg .clave-error { color: #c0392b; font-weight: 600; }
+.clave-dlg .clave-nota { color: var(--muted); font-size: .85rem; }
+.clave-dlg .actions { justify-content: flex-end; }
